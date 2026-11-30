@@ -24,6 +24,9 @@
 │                                              │
 │  lanbridge-server（systemd）                  │
 │    └ 8800/tcp  REST API + 分发 planet          │
+│                                              │
+│  zerotier-tcp-relay（systemd）                │
+│    └ 443/tcp   UDP 受限时的 TCP fallback       │
 └──────────────────────────────────────────────┘
 ```
 
@@ -190,7 +193,68 @@ sudo firewall-cmd --permanent --add-port=8800/tcp   # 房间 API
 sudo firewall-cmd --reload
 ```
 
-**9993/udp 必须对公网开放**，否则客户端连不到根节点，只能等中继（会非常慢）。
+**9993/udp 必须对公网开放**，否则客户端无法使用 UDP 直连。建议同时开放 `443/tcp`，让 UDP 受限的客户端通过 TCP fallback relay 接入。
+
+### TCP fallback relay（推荐）
+
+ZeroTier 官方仓库提供了与客户端协议匹配的 `tcp-proxy`。它不是普通 HTTP 代理，也不承载房间 API；它只把 ZeroTier 的 TCP fallback 流量转发给本机 `zerotier-one` 的 UDP 9993。客户端仍优先使用 UDP，只有 UDP 受限时才使用 TCP relay。
+
+在服务器上编译与安装（版本要与客户端内嵌的 ZeroTier 保持兼容；当前项目使用 1.16.2）：
+
+```bash
+sudo dnf install -y gcc-c++ make
+cd /tmp
+curl -fsSL https://codeload.github.com/zerotier/ZeroTierOne/tar.gz/refs/tags/1.16.2 -o zerotier-1.16.2.tgz
+mkdir -p zerotier-1.16.2
+tar -xzf zerotier-1.16.2.tgz -C zerotier-1.16.2 --strip-components=1
+make -C zerotier-1.16.2/tcp-proxy
+sudo install -o zerotier-one -g zerotier-one -m 0755 \
+  zerotier-1.16.2/tcp-proxy/tcp-proxy \
+  /usr/local/libexec/zerotier-tcp-proxy
+```
+
+创建 `/etc/systemd/system/zerotier-tcp-relay.service`：
+
+```ini
+[Unit]
+Description=ZeroTier TCP fallback relay
+After=network-online.target zerotier-one.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/libexec/zerotier-tcp-proxy
+User=zerotier-one
+Group=zerotier-one
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+LimitNOFILE=1048576
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now zerotier-tcp-relay
+sudo ss -lntp | grep ':443 '
+sudo firewall-cmd --permanent --add-port=443/tcp
+sudo firewall-cmd --reload
+```
+
+客户端 `~/.lanbridge/config.json` 使用 `IP/端口` 格式配置 relay：
+
+```json
+{
+  "server": "http://你的服务器:8800",
+  "tcp_fallback_relay": "你的服务器IP/443",
+  "force_tcp_relay": false
+}
+```
+
+`force_tcp_relay` 只用于验证 UDP 受限环境；正常部署保持 `false`，让 ZeroTier 自动选择 UDP 直连或 TCP relay。修改后重启客户端。TCP relay 监听的是 ZeroTier 专用协议，不能填 8800 HTTP 服务地址。
 
 ---
 
