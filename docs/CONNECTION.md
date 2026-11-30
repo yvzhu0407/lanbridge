@@ -40,6 +40,8 @@ LANBridge 的 ZeroTier 数据面仍优先使用 UDP 直连。对于屏蔽或限�
 
 TCP relay 需要与当前 planet/ZeroTier 网络配套部署，不能把普通 HTTP 服务器地址直接填进去。配置变更需要重启 LANBridge 客户端后才会被 ZeroTier 实例读取。
 
+使用项目内置服务器地址时，客户端会默认使用项目服务器的 `172.252.125.40/443` relay；自托管服务器必须在配置中填写自己的 relay，或通过 `LANBRIDGE_TCP_FALLBACK_RELAY` 覆盖。
+
 ### L1：planet 心跳（实测）
 
 本机实例（端口 9995，连 `172.252.125.40:9993`）连续采样 `listpeers` 的

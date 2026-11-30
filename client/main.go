@@ -25,9 +25,14 @@ import (
 //go:embed static
 var staticFS embed.FS
 
+const (
+	defaultServerURL = "http://172.252.125.40:8800"
+	defaultTCPRelay  = "172.252.125.40/443"
+)
+
 var (
 	listenAddr         = envOr("LANBRIDGE_CLIENT_ADDR", "127.0.0.1:8899")
-	serverBase         = strings.TrimRight(envOr("LANBRIDGE_SERVER", "http://172.252.125.40:8800"), "/")
+	serverBase         = strings.TrimRight(envOr("LANBRIDGE_SERVER", defaultServerURL), "/")
 	homeDir            string // ~/.lanbridge
 	ztStartErr         string // ZT 实例自动启动失败原因(给 UI 展示)
 	ztStartMu          sync.Mutex
@@ -175,6 +180,9 @@ func main() {
 		}
 	}
 	applyClientConfig()
+	if ztTCPFallbackRelay == "" && serverBase == defaultServerURL {
+		ztTCPFallbackRelay = defaultTCPRelay
+	}
 	// 文件日志:Windows GUI 模式无控制台,出错只能看这里(实现见 logging.go)
 	if p := setupLogging(); p != "" {
 		LogDev("日志文件: %s", p)
