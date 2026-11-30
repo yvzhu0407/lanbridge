@@ -153,12 +153,16 @@ func portErrorSteps() []string {
 }
 
 func configSteps() []string {
-	return []string{
+	steps := []string{
 		"确认房间服务端可达: " + serverBase,
-		"确认本机 UDP " + ztPort() + " 出站未被防火墙或公司/校园网拦截",
+		"确认本机 UDP " + ztPort() + " 出站未被防火墙或公司/校园网拦截;服务端 planet 通常监听 UDP 9993",
 		"确认 " + filepath.Join(ztHome(), "planet") + " 与服务端控制器属于同一套(改过自托管地址要重新下载 planet)",
 		"在客户端控制台查看 ZeroTier 实例日志里是否报 controller unreachable",
 	}
+	if ztTCPFallbackRelay != "" {
+		steps = append(steps, "UDP 受限时确认 TCP relay "+ztTCPFallbackRelay+" 可访问;配置变更后需重启 LANBridge")
+	}
+	return steps
 }
 
 func deniedSteps() []string {
@@ -169,11 +173,15 @@ func deniedSteps() []string {
 }
 
 func planetSteps() []string {
-	return []string{
-		"确认本机 UDP " + ztPort() + " 出站可访问外网(公司网络/校园网常拦 UDP)",
+	steps := []string{
+		"确认本机 UDP " + ztPort() + " 出站可访问外网(公司网络/校园网常拦 UDP);服务端 planet 通常监听 UDP 9993",
 		"确认 " + filepath.Join(ztHome(), "planet") + " 与服务端 " + serverBase + " 提供的一致",
 		"确认服务端的 ZeroTier 根节点进程在运行",
 	}
+	if ztTCPFallbackRelay != "" {
+		steps = append(steps, "UDP 受限时确认 TCP relay "+ztTCPFallbackRelay+" 可访问;配置变更后需重启 LANBridge")
+	}
+	return steps
 }
 
 // ---------- 隧道层 ----------

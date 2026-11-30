@@ -24,6 +24,22 @@
 
 ## 2. 现状：各层实际频率
 
+### 2.1 UDP 首选，TCP relay 兜底
+
+LANBridge 的 ZeroTier 数据面仍优先使用 UDP 直连。对于屏蔽或限制 UDP 的网络，可以给客户端配置一个 TCP relay：
+
+```json
+{
+  "server": "http://你的服务器:8800",
+  "tcp_fallback_relay": "relay.example.com/443",
+  "force_tcp_relay": false
+}
+```
+
+也可以使用环境变量 `LANBRIDGE_TCP_FALLBACK_RELAY` 和 `LANBRIDGE_FORCE_TCP_RELAY`。客户端启动时会把配置写入 `local.conf`，并显式打开 `allowTcpFallbackRelay`。`force_tcp_relay` 只用于排障或明确受限的网络；正常部署应保持 `false`，让 ZeroTier 自动选择 UDP 直连或 TCP relay。
+
+TCP relay 需要与当前 planet/ZeroTier 网络配套部署，不能把普通 HTTP 服务器地址直接填进去。配置变更需要重启 LANBridge 客户端后才会被 ZeroTier 实例读取。
+
 ### L1：planet 心跳（实测）
 
 本机实例（端口 9995，连 `172.252.125.40:9993`）连续采样 `listpeers` 的

@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,11 +26,14 @@ import (
 var staticFS embed.FS
 
 var (
-	listenAddr = envOr("LANBRIDGE_CLIENT_ADDR", "127.0.0.1:8899")
-	serverBase = strings.TrimRight(envOr("LANBRIDGE_SERVER", "http://172.252.125.40:8800"), "/")
-	homeDir    string // ~/.lanbridge
-	ztStartErr string // ZT 实例自动启动失败原因(给 UI 展示)
-	ztStartMu  sync.Mutex
+	listenAddr         = envOr("LANBRIDGE_CLIENT_ADDR", "127.0.0.1:8899")
+	serverBase         = strings.TrimRight(envOr("LANBRIDGE_SERVER", "http://172.252.125.40:8800"), "/")
+	homeDir            string // ~/.lanbridge
+	ztStartErr         string // ZT 实例自动启动失败原因(给 UI 展示)
+	ztStartMu          sync.Mutex
+	ztTCPFallbackRelay string
+	ztForceTCPRelay    bool
+	ztForceTCPRelaySet bool
 )
 
 func envOr(k, def string) string {
@@ -42,8 +46,10 @@ func envOr(k, def string) string {
 // clientConfig 是 ~/.lanbridge/config.json 的可选配置。
 // 优先级:环境变量 > 配置文件 > 内置默认值。自托管者改这里即可指向自己的服务端。
 type clientConfig struct {
-	Server string `json:"server"` // 房间服务器地址,如 http://1.2.3.4:8800
-	Listen string `json:"listen"` // 本地 UI 监听地址,默认 127.0.0.1:8899
+	Server           string `json:"server"`             // 房间服务器地址,如 http://1.2.3.4:8800
+	Listen           string `json:"listen"`             // 本地 UI 监听地址,默认 127.0.0.1:8899
+	TCPFallbackRelay string `json:"tcp_fallback_relay"` // TCP relay 地址,如 203.0.113.10/443
+	ForceTCPRelay    *bool  `json:"force_tcp_relay"`    // 仅排障时强制走 TCP relay
 }
 
 func applyClientConfig() {
@@ -62,6 +68,13 @@ func applyClientConfig() {
 	if c.Listen != "" && os.Getenv("LANBRIDGE_CLIENT_ADDR") == "" {
 		listenAddr = c.Listen
 	}
+	if c.TCPFallbackRelay != "" && os.Getenv("LANBRIDGE_TCP_FALLBACK_RELAY") == "" {
+		ztTCPFallbackRelay = strings.TrimSpace(c.TCPFallbackRelay)
+	}
+	if c.ForceTCPRelay != nil && os.Getenv("LANBRIDGE_FORCE_TCP_RELAY") == "" {
+		ztForceTCPRelay = *c.ForceTCPRelay
+		ztForceTCPRelaySet = true
+	}
 }
 
 func main() {
@@ -71,6 +84,15 @@ func main() {
 	}
 	homeDir = filepath.Join(d, ".lanbridge")
 	_ = os.MkdirAll(homeDir, 0o700)
+	ztTCPFallbackRelay = strings.TrimSpace(os.Getenv("LANBRIDGE_TCP_FALLBACK_RELAY"))
+	if raw, ok := os.LookupEnv("LANBRIDGE_FORCE_TCP_RELAY"); ok {
+		parsed, err := strconv.ParseBool(raw)
+		if err != nil {
+			log.Printf("LANBRIDGE_FORCE_TCP_RELAY 配置无效，使用 false: %v", err)
+		} else {
+			ztForceTCPRelay, ztForceTCPRelaySet = parsed, true
+		}
+	}
 	applyClientConfig()
 	// 文件日志:Windows GUI 模式无控制台,出错只能看这里(实现见 logging.go)
 	if p := setupLogging(); p != "" {
@@ -360,8 +382,8 @@ func ensureZTInstance() error {
 			return err
 		}
 	}
-	if _, err := os.Stat(filepath.Join(home, "local.conf")); err != nil {
-		_ = os.WriteFile(filepath.Join(home, "local.conf"), []byte(`{"settings":{"primaryPort":`+ztPort()+`}}`), 0o644)
+	if err := ensureZTLocalConfig(home); err != nil {
+		return err
 	}
 	// macOS:MacEthernetTapAgent 必须在实例目录内(嵌入式副本已在 zt_darwin.go 解压到运行目录)
 	if runtime.GOOS == "darwin" {
@@ -372,6 +394,65 @@ func ensureZTInstance() error {
 				_ = os.WriteFile(dst, b, 0o755)
 			}
 		}
+	}
+	return nil
+}
+
+// ensureZTLocalConfig 写入 ZeroTier 启动配置。TCP relay 只作为 UDP 失败时的兜底，
+// 不设置 forceTcpRelay 时由 ZeroTier 自己选择最快路径。
+func ensureZTLocalConfig(home string) error {
+	path := filepath.Join(home, "local.conf")
+	config := map[string]any{}
+	if b, err := os.ReadFile(path); err == nil && len(b) > 0 {
+		if err := json.Unmarshal(b, &config); err != nil {
+			return fmt.Errorf("读取 ZeroTier local.conf 失败: %w", err)
+		}
+	}
+	settings, ok := config["settings"].(map[string]any)
+	if !ok {
+		settings = map[string]any{}
+		config["settings"] = settings
+	}
+	port := 0
+	if _, err := fmt.Sscanf(ztPort(), "%d", &port); err != nil || port <= 0 || port > 65535 {
+		return fmt.Errorf("ZeroTier 端口配置无效: %s", ztPort())
+	}
+	settings["primaryPort"] = port
+	settings["allowTcpFallbackRelay"] = true
+	if ztTCPFallbackRelay != "" {
+		if err := validateTCPFallbackRelay(ztTCPFallbackRelay); err != nil {
+			return err
+		}
+		settings["tcpFallbackRelay"] = ztTCPFallbackRelay
+	} else {
+		delete(settings, "tcpFallbackRelay")
+	}
+	if ztForceTCPRelaySet {
+		settings["forceTcpRelay"] = ztForceTCPRelay
+	} else {
+		delete(settings, "forceTcpRelay")
+	}
+	b, err := json.Marshal(config)
+	if err != nil {
+		return fmt.Errorf("编码 ZeroTier local.conf 失败: %w", err)
+	}
+	if err := os.WriteFile(path, append(b, '\n'), 0o600); err != nil {
+		return fmt.Errorf("写入 ZeroTier local.conf 失败: %w", err)
+	}
+	return nil
+}
+
+func validateTCPFallbackRelay(value string) error {
+	index := strings.LastIndexByte(value, '/')
+	if index <= 0 || index == len(value)-1 {
+		return fmt.Errorf("TCP relay 地址无效，应使用 IP/端口格式: %s", value)
+	}
+	port, err := strconv.Atoi(value[index+1:])
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("TCP relay 端口无效，应使用 IP/端口格式: %s", value)
+	}
+	if strings.TrimSpace(value[:index]) == "" {
+		return fmt.Errorf("TCP relay 地址为空: %s", value)
 	}
 	return nil
 }
